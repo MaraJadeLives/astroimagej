@@ -43,10 +43,10 @@ jobs:
         shell: pwsh
         run: |
           .\gradlew.bat :Astronomy_:test --tests "astroj.catalog.*" `
-            createAppImageForWindows_x64 testAppImageWindows_x64 `
+            createAppImageForWindows_x64 fixJpackageMetadataForWindows_x64 testAppImageWindows_x64 `
             -Pversion="${{ env.APP_VERSION }}" `
             -PreleaseType=PRERELEASE `
-            -PcrossBuildAppImage=false `
+            -PcrossBuildAppImage=true `
             --stacktrace
 
       - name: Package Windows EXE installer and portable ZIP

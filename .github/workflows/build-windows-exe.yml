@@ -67,11 +67,12 @@ jobs:
           Write-Host "Created portable archive: $zipPath"
 
           # Find jpackage.exe from Gradle's provisioned JDK toolchain (highest major version)
-          $jpackage = Get-ChildItem -Path "$env:USERPROFILE/.gradle/jdks" -Recurse -Filter "jpackage.exe" -ErrorAction SilentlyContinue |
+          $gradleHome = if ($env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME } else { "$env:USERPROFILE/.gradle" }
+          $jpackage = Get-ChildItem -Path "$gradleHome/jdks" -Recurse -Filter "jpackage.exe" -ErrorAction SilentlyContinue |
             Sort-Object { $_.FullName } -Descending |
             Select-Object -First 1 -ExpandProperty FullName
           if (-not $jpackage) {
-            $jpackage = (Get-Command jpackage.exe -ErrorAction Stop).Source
+            throw "Could not find Gradle-provisioned JDK jpackage.exe under $gradleHome/jdks"
           }
           Write-Host "Using jpackage: $jpackage"
 

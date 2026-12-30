@@ -1,0 +1,158 @@
+name: Build Windows EXE & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'GitHub release tag'
+        required: false
+        default: 'v6.1.2.00-exoplanet-transit'
+      version:
+        description: 'App version (x.y.z.00 format for jpackage)'
+        required: false
+        default: '6.1.2.00'
+  push:
+    branches:
+      - exoplanet-transit-setup
+
+permissions:
+  contents: write
+
+env:
+  APP_VERSION: ${{ github.event.inputs.version || '6.1.2.00' }}
+  RELEASE_TAG: ${{ github.event.inputs.tag || 'v6.1.2.00-exoplanet-transit' }}
+
+jobs:
+  build-windows-exe:
+    name: Build Windows EXE & Publish Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 24 for Gradle launcher
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '24'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run catalog unit tests and build Windows app image
+        shell: pwsh
+        run: |
+          .\gradlew.bat :Astronomy_:test --tests "astroj.catalog.*" `
+            createAppImageForWindows_x64 fixJpackageMetadataForWindows_x64 testAppImageWindows_x64 `
+            -Pversion="${{ env.APP_VERSION }}" `
+            -PreleaseType=PRERELEASE `
+            -PcrossBuildAppImage=true `
+            --stacktrace
+
+      - name: Package Windows EXE installer and portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ env.APP_VERSION }}"
+          $appImageDir = "build/distributions/images/Windows_x64/AstroImageJ"
+          if (-not (Test-Path "$appImageDir/AstroImageJ.exe")) {
+            throw "Expected app image executable not found at $appImageDir/AstroImageJ.exe"
+          }
+
+          New-Item -ItemType Directory -Force -Path "release_assets" | Out-Null
+
+          # Portable zip containing AstroImageJ.exe and bundled runtime
+          $zipPath = "release_assets/AstroImageJ-$version-windows-x64-portable.zip"
+          Compress-Archive -Path $appImageDir -DestinationPath $zipPath -Force
+          Write-Host "Created portable archive: $zipPath"
+
+          # Find jpackage.exe from Gradle's provisioned JDK toolchain (highest major version)
+          $gradleHome = if ($env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME } else { "$env:USERPROFILE/.gradle" }
+          $jpackage = Get-ChildItem -Path "$gradleHome/jdks" -Recurse -Filter "jpackage.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { $_.FullName } -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $jpackage) {
+            throw "Could not find Gradle-provisioned JDK jpackage.exe under $gradleHome/jdks"
+          }
+          Write-Host "Using jpackage: $jpackage"
+
+          $assocArgs = @()
+          Get-ChildItem -Path "packageFiles/assets/associations" -File | ForEach-Object {
+            $assocArgs += @("--file-associations", $_.FullName)
+          }
+
+          $exeOut = "build/distributions/exe"
+          New-Item -ItemType Directory -Force -Path $exeOut | Out-Null
+          & $jpackage `
+            --type exe `
+            --name "AstroImageJ" `
+            --app-image $appImageDir `
+            --dest $exeOut `
+            --resource-dir "packageFiles/assets/windows" `
+            --win-dir-chooser `
+            --win-shortcut `
+            --win-menu `
+            --win-shortcut-prompt `
+            --win-upgrade-uuid "83f529ac-39a3-4fe7-9f97-e9f259321c26" `
+            --about-url "https://astroimagej.com" `
+            --license-file "LICENSE" `
+            --app-version $version `
+            @assocArgs
+
+          $builtExe = Get-ChildItem -Path $exeOut -Filter "*.exe" | Select-Object -First 1
+          if (-not $builtExe) {
+            throw "jpackage did not produce an .exe installer in $exeOut"
+          }
+          $finalExe = "release_assets/AstroImageJ-$version-windows-x64.exe"
+          Copy-Item -Path $builtExe.FullName -Destination $finalExe -Force
+          Write-Host "Created installer: $finalExe"
+          Get-ChildItem "release_assets" | Format-Table Name, Length
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-exe-release-assets
+          path: release_assets/*
+          retention-days: 14
+
+      - name: Create or update GitHub prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "${{ env.RELEASE_TAG }}"
+          $version = "${{ env.APP_VERSION }}"
+          $assets = @(Get-ChildItem -Path "release_assets" -File | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) {
+            throw "No release assets found"
+          }
+
+          $notes = @'
+          Unofficial prerelease build of AstroImageJ __VERSION__ containing:
+          - **Exoplanet Transit Setup** (`Plugins > Astronomy > Exoplanet Transit Setup` and `Analyze > Exoplanet transit setup...`): enter a target name (auto-prefilled from FITS header when open) to resolve J2000/ICRS RA & Dec and proper motion, screen field stars for variability, and import T1, comp stars, and a designated non-variable check star into Multi-Aperture.
+          - **Automatic mirror fallback** across SIMBAD (`simbad.cfa.harvard.edu`, `simbad.cds.unistra.fr`, `simbad.idia.ac.za` South Africa, `simbad.u-strasbg.fr`), Sesame (Harvard, CDS, IDIA South Africa), VizieR (Harvard, CDS, IDIA South Africa, NAOJ, legacy Strasbourg), and NASA Exoplanet Archive TAP, plus exoplanet host-star fallback and HTML error-page rejection.
+          - **Non-variable comp/check star screening** against SIMBAD TAP, AAVSO VSX (`B/vsx/vsx`), and Gaia DR3 (`I/355/gaiadr3`, `VarFlag=VARIABLE`), integrated into both `Exoplanet Transit Setup` and `Multi-Aperture` Auto comparison stars.
+
+          ### Assets
+          - `AstroImageJ-__VERSION__-windows-x64.exe` — Windows installer
+          - `AstroImageJ-__VERSION__-windows-x64-portable.zip` — Portable archive (extract and run `AstroImageJ\AstroImageJ.exe`)
+
+          *Note: This build is unsigned, so Windows SmartScreen may show a warning on first launch.*
+          '@
+          $notes = $notes.Replace('__VERSION__', $version)
+
+          $notesFile = "release_notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding utf8
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+            gh release edit $tag --title "AstroImageJ $version (Exoplanet Transit Setup)" --notes-file $notesFile --prerelease
+          } else {
+            gh release create $tag @assets `
+              --target "${{ github.sha }}" `
+              --title "AstroImageJ $version (Exoplanet Transit Setup)" `
+              --notes-file $notesFile `
+              --prerelease
+          }

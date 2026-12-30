@@ -4,6 +4,7 @@ import Astronomy.multiaperture.FreeformPixelApertureHandler;
 import Astronomy.multiaperture.io.AperturesFileCodec;
 import Astronomy.shapes.WcsShape;
 import astroj.*;
+import astroj.catalog.VariabilityChecker;
 import ij.IJ;
 import ij.ImagePlus;
 import ij.Prefs;
@@ -360,6 +361,11 @@ public class MultiAperture_ extends Aperture_ implements MouseListener, MouseMot
     private static final Property<BorderRegionExclusion> REGION_EXLUSION_MODE = new Property<>(BorderRegionExclusion.COMMON, MultiAperture_.class);
     private static final Property<Boolean> ENABLE_PROGRAMMABLE_TITLE = new Property<>(false, MultiAperture_.class);
     private static final Property<Boolean> ENABLE_PROGRAMMABLE_SUBTITLE = new Property<>(false, MultiAperture_.class);
+    public static final Property<Boolean> EXCLUDE_VARIABLE_COMP_STARS = new Property<>(true, MultiAperture_.class);
+    public static final Property<Double> VARIABLE_MATCH_RADIUS_ARCSEC = new Property<>(VariabilityChecker.DEFAULT_MATCH_RADIUS_ARCSEC, MultiAperture_.class);
+    public static final Property<Boolean> CHECK_SIMBAD_VARS = new Property<>(true, MultiAperture_.class);
+    public static final Property<Boolean> CHECK_VSX_VARS = new Property<>(true, MultiAperture_.class);
+    public static final Property<Boolean> CHECK_GAIA_VARS = new Property<>(true, MultiAperture_.class);
 
     public MultiAperture_() {
         freeformPixelApertureHandler.setExitCallback(() -> {
@@ -2901,7 +2907,8 @@ public class MultiAperture_ extends Aperture_ implements MouseListener, MouseMot
             AIJLogger.log("Weighing peaks...");
         }
 
-        var set = weightAndLimitPeaks(m, t1Source, t1coord);
+        var rankedSet = weightAndLimitPeaks(m, t1Source, t1coord, false);
+        var set = filterVariableCompCandidates(rankedSet, maxSuggestedStars);
 
         if (cancelled)
             return true;
@@ -3422,9 +3429,87 @@ public class MultiAperture_ extends Aperture_ implements MouseListener, MouseMot
     }
 
     private List<WeightedCoordinateMaxima> weightAndLimitPeaks(TreeSet<StarFinder.CoordinateMaxima> initialSet, final double t1Source, Pair.DoublePair t1Coord) {
+        return weightAndLimitPeaks(initialSet, t1Source, t1Coord, true);
+    }
+
+    private List<WeightedCoordinateMaxima> weightAndLimitPeaks(TreeSet<StarFinder.CoordinateMaxima> initialSet, final double t1Source, Pair.DoublePair t1Coord, boolean applyLimit) {
         final Comparator<WeightedCoordinateMaxima> x = Comparator.comparingDouble(d -> d.weight);
-        final var out = initialSet.parallelStream().map(o -> calculateDistanceBrightnessFactor(t1Source, t1Coord, o)).sorted(x.reversed());
-        return out.limit(maxSuggestedStars).collect(Collectors.toList());
+        var out = initialSet.parallelStream().map(o -> calculateDistanceBrightnessFactor(t1Source, t1Coord, o)).sorted(x.reversed());
+        if (applyLimit) {
+            out = out.limit(maxSuggestedStars);
+        }
+        return out.collect(Collectors.toList());
+    }
+
+    private List<WeightedCoordinateMaxima> filterVariableCompCandidates(List<WeightedCoordinateMaxima> ranked, int limit) {
+        if (ranked.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        if (!EXCLUDE_VARIABLE_COMP_STARS.get()) {
+            return ranked.subList(0, Math.min(limit, ranked.size()));
+        }
+        if (wcs == null || !wcs.hasWCS() || !wcs.hasRaDec()) {
+            AIJLogger.log("Variable star screening skipped: image has no WCS plate solution.");
+            return ranked.subList(0, Math.min(limit, ranked.size()));
+        }
+        double[] center = wcs.getCenterRadec();
+        double radiusDeg = wcs.getRadius();
+        if (center == null || !Double.isFinite(radiusDeg) || radiusDeg <= 0) {
+            AIJLogger.log("Variable star screening skipped: unable to compute image FOV from WCS.");
+            return ranked.subList(0, Math.min(limit, ranked.size()));
+        }
+        double radiusArcmin = radiusDeg * 60.0 + 1.0;
+        var opts = new VariabilityChecker.Options(
+                CHECK_SIMBAD_VARS.get(),
+                CHECK_VSX_VARS.get(),
+                CHECK_GAIA_VARS.get(),
+                VARIABLE_MATCH_RADIUS_ARCSEC.get(),
+                Prefs.get("coords.useHarvard", true)
+        );
+        var fieldCatalog = VariabilityChecker.queryField(center[0], center[1], radiusArcmin, opts);
+        if (enableLog || fieldCatalog.hasAnyFailure()) {
+            AIJLogger.log("Variable star catalog check: " + fieldCatalog.statusSummary());
+        }
+        if (fieldCatalog.hasAnyFailure()) {
+            StringBuilder msg = new StringBuilder("Some variability catalogs could not be reached: ");
+            for (int i = 0; i < fieldCatalog.failedCatalogs().size(); i++) {
+                if (i > 0) msg.append(", ");
+                msg.append(fieldCatalog.failedCatalogs().get(i).displayName());
+            }
+            msg.append(". Check the Log window and verify candidate comp/check stars manually.");
+            AIJLogger.log("WARNING: " + msg);
+            if (!fieldCatalog.hasAnySuccess()) {
+                IJ.showMessage("Variable Star Check Unavailable", msg.toString());
+                return ranked.subList(0, Math.min(limit, ranked.size()));
+            }
+        }
+
+        double matchRadius = VARIABLE_MATCH_RADIUS_ARCSEC.get();
+        List<WeightedCoordinateMaxima> clean = new ArrayList<>(Math.min(limit, ranked.size()));
+        int excluded = 0;
+        for (WeightedCoordinateMaxima candidate : ranked) {
+            double[] radec = wcs.pixels2wcs(new double[]{candidate.cm.x(), candidate.cm.y()});
+            if (radec != null && Double.isFinite(radec[0]) && Double.isFinite(radec[1])) {
+                var hit = fieldCatalog.findClosestMatch(radec[0], radec[1], matchRadius);
+                if (hit != null) {
+                    excluded++;
+                    if (enableLog) {
+                        AIJLogger.log(String.format(Locale.ROOT,
+                                "Excluded variable candidate at (%.1f, %.1f): %s",
+                                candidate.cm.x(), candidate.cm.y(), hit.shortDescription()));
+                    }
+                    continue;
+                }
+            }
+            clean.add(candidate);
+            if (clean.size() >= limit) {
+                break;
+            }
+        }
+        if (excluded > 0) {
+            AIJLogger.log("Excluded " + excluded + " known variable candidate(s) from automatic comparison star selection.");
+        }
+        return clean;
     }
 
     private WeightedCoordinateMaxima calculateDistanceBrightnessFactor(double t1Source, Pair.DoublePair t1Coord, StarFinder.CoordinateMaxima coordinateMaxima) {
@@ -6665,6 +6750,19 @@ public class MultiAperture_ extends Aperture_ implements MouseListener, MouseMot
                 If more stars were found than the maximum requested, the stars with the highest weights are used.</html>""");
 
         maxStars.asSwingComponent(C1).setToolTipText("Maximum number of comparison stars to select. Includes already selected comp. stars in its count");
+
+        var excludeVarsBox = gd.addCheckbox("Exclude known variable stars (SIMBAD, VSX, Gaia DR3)", EXCLUDE_VARIABLE_COMP_STARS.get(), EXCLUDE_VARIABLE_COMP_STARS::set);
+        excludeVarsBox.setToolTipText("""
+                <html>When the image has WCS, queries SIMBAD TAP, AAVSO VSX (B/vsx/vsx), and Gaia DR3 (VarFlag=VARIABLE)<br>
+                with automatic mirror fallback and skips comparison star candidates matching a known variable.</html>""");
+        gd.addToSameRow();
+        var varRadiusField = gd.addBoundedNumericField("Var Match Radius", new GenericSwingDialog.Bounds(0.5, 60.0),
+                VARIABLE_MATCH_RADIUS_ARCSEC.get(), 0.5, 6, "arcsec", VARIABLE_MATCH_RADIUS_ARCSEC::set);
+        varRadiusField.asSwingComponent(C1).setToolTipText("Angular cross-match radius in arcseconds for excluding known variable stars.");
+
+        suggestionComponents.add(excludeVarsBox);
+        suggestionComponents.add(varRadiusField.c1());
+        suggestionComponents.add(varRadiusField.c2());
 
         suggestionComponents.addAll(s.subComponents().subList(1, s.subComponents().size()));
 

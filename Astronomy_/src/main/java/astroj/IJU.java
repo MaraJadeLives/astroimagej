@@ -818,23 +818,12 @@ public class IJU {
     public static void showInSIMBAD(double ra, double dec, double searchRadius) {
         boolean useHarvard = Prefs.get("coords.useHarvard", true);
         try {
-            String queryType = "sim-fbasic";
-            String object = "";
-            queryType = "sim-coo?Coord=";
-            object = URLEncoder.encode(decToSex(ra / 15.0, 3, 24, false) + decToSex(dec, 2, 90, true), StandardCharsets.UTF_8);
-            object += "&Radius=" + searchRadius + "&Radius.unit=arcsec";
-
-            URI simbad;
-            if (useHarvard)
-                simbad = new URI("http://simbad.cfa.harvard.edu/simbad/" + queryType + object);
-            else
-                simbad = new URI("http://simbad.u-strasbg.fr/simbad/" + queryType + object);
-
+            URI simbad = astroj.catalog.TargetResolver.buildSimbadConeUri(ra, dec, searchRadius, "arcsec", useHarvard);
             BrowserOpener.openURL(simbad.toString());
         } catch (Exception e) {
-            IJ.showMessage("SIMBAD access error", "<html>" + "Could not open link to Simbad " + (useHarvard ? "at Harvard." : "in France.") + "<br>" +
+            IJ.showMessage("SIMBAD access error", "<html>" + "Could not open link to Simbad " + (useHarvard ? "at Harvard." : "at CDS.") + "<br>" +
                     "Check internet connection or" + "<br>" +
-                    "try " + (useHarvard ? "France" : "Harvard") + " server (see Preferences menu in Coordinate Converter)." + "</html>");
+                    "try " + (useHarvard ? "CDS" : "Harvard") + " server (see Preferences menu in Coordinate Converter)." + "</html>");
         }
     }
 

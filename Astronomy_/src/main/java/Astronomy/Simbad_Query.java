@@ -133,28 +133,22 @@ public class Simbad_Query implements PlugInFilter
 
 	protected void askSimbad()
 		{
-		String query = url+"Radius="+radius+"&Coord="+ra;
+		String coords = ra;
 		if (dec.startsWith("-") || dec.startsWith("+"))
-			query += dec;
+			coords += dec;
 		else
-			query += "+"+dec;
-		IJ.log("SIMBAD Query: "+query);
-		try	{
-			URL simbad = new URL(query);
-			BufferedReader out = new BufferedReader(new InputStreamReader(simbad.openStream()));
-			String answer = "";
-			String chunk = "";
-			while ((chunk = out.readLine()) != null)
-				{
-				IJ.log(chunk);
-				answer += chunk+"\n";
-				}
-			out.close();
-			response = answer.split("\n");
-			}
-		catch (Exception e)
+			coords += "+"+dec;
+		IJ.log("SIMBAD Query (with mirror fallback): Coord="+coords+" Radius="+radius+" arcmin");
+		astroj.catalog.TargetResolver.ConeSearchResult result =
+			astroj.catalog.TargetResolver.queryConeAsciiTab(coords, radius);
+		if (result.success())
 			{
-			IJ.error("Can't read SIMBAD response!\n:"+e.getMessage());
+			IJ.log("SIMBAD mirror succeeded: " + result.mirror());
+			response = result.body().split("\n");
+			}
+		else
+			{
+			IJ.error("Can't read SIMBAD response from any mirror!\n" + result.errorSummary());
 			}
 		}
 

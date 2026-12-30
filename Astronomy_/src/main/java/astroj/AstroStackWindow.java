@@ -404,7 +404,7 @@ public class AstroStackWindow extends StackWindow implements LayoutManager, Acti
     MenuItem openAperturesMenuItem, saveAperturesMenuItem, saveMenuItem, saveStackSequenceMenuItem, clearOverlayMenuItem;
     MenuItem openRaDecAperturesMenuItem, saveRaDecAperturesMenuItem;
     MenuItem saveTiffMenuItem, saveJpegMenuItem, savePdfMenuItem, savePngMenuItem, saveBmpMenuItem, saveGifMenuItem, saveAviMenuItem;
-    MenuItem dirAngleMenuItem, saveWCStoPrefsMenuItem, astrometryMenuItem, astrometrySetupMenuItem;
+    MenuItem dirAngleMenuItem, saveWCStoPrefsMenuItem, astrometryMenuItem, astrometrySetupMenuItem, exoplanetTransitSetupMenuItem;
     MenuItem annotateMenuItem, editAnnotationMenuItem, deleteAnnotationMenuItem;
     MenuItem annotateFromHeaderMenuItem, annotateAppendFromHeaderMenuItem, replaceAnnotationsInHeaderMenuItem,
             appendToAnnotationsInHeaderMenuItem, deleteAnnotationsFromHeaderMenuItem, clearAllAnnotateRoisMenuItem;
@@ -2702,6 +2702,10 @@ public class AstroStackWindow extends StackWindow implements LayoutManager, Acti
 //------ANALYZE menu---------------------------------------------------------------------
 
         analyzeMenu = new Menu("Analyze");
+
+        exoplanetTransitSetupMenuItem = new MenuItem("Exoplanet transit setup...");
+        exoplanetTransitSetupMenuItem.addActionListener(this);
+        analyzeMenu.add(exoplanetTransitSetupMenuItem);
 
         multiApertureMenuItem = new MenuItem("Multi-aperture...");
         multiApertureMenuItem.addActionListener(this);
@@ -7942,80 +7946,8 @@ public class AstroStackWindow extends StackWindow implements LayoutManager, Acti
         if (rightClickAnnotate) {
             if (useSimbadSearch && goodWCS && !Double.isNaN(coords[0]) && !Double.isNaN(coords[1])) {
                 coordsText = hms(coords[0] / 15.0, 3) + ((coords[1] > 0.0) ? "+" : "") + hms(coords[1], 2);
-                boolean useHarvard = Prefs.get("coords.useHarvard", false);
-                extraInfo = " (" + wcs.coordsys + ")  Accessing SIMBAD...";
-                repaint();
-                try {
-                    simbadSearchRadius = Prefs.get("Astronomy_Tool.simbadSearchRadius", simbadSearchRadius);
-                    String objectCoords = URLEncoder.encode(coordsText, "UTF-8");
-                    URL simbad;
-                    if (useHarvard)
-                        simbad = new URL("https://simbad.cfa.harvard.edu/simbad/sim-coo?Coord=" + objectCoords + "&Radius=" + simbadSearchRadius + "&Radius.unit=arcsec&output.format=ASCII");
-                    else
-                        simbad = new URL("https://simbad.u-strasbg.fr/simbad/sim-coo?Coord=" + objectCoords + "&Radius=" + simbadSearchRadius + "&Radius.unit=arcsec&output.format=ASCII");
-
-                    URLConnection simbadCon;
-                    if (Prefs.get("coords.useProxy", false)) {
-                        SocketAddress socketaddr = new InetSocketAddress(Prefs.get("coords.proxyAddress", "proxyserver.mydomain.com"), (int) Prefs.get("coords.proxyPort", 8080));
-                        java.net.Proxy proxy = new java.net.Proxy(java.net.Proxy.Type.HTTP, socketaddr);
-                        simbadCon = simbad.openConnection(proxy);
-                    } else simbadCon = simbad.openConnection();
-                    simbadCon.setConnectTimeout(10000);
-                    simbadCon.setReadTimeout(10000);
-                    BufferedReader in = new BufferedReader(new InputStreamReader(simbadCon.getInputStream()));
-                    String inputLine;
-
-                    while ((inputLine = in.readLine()) != null) {
-                        //                        IJ.log(inputLine);
-                        if (inputLine.startsWith("!! No astronomical object found : ")) {
-                            break;
-                        }
-                        if (inputLine.startsWith("!!")) {
-                            IJ.showMessage("SIMBAD query error", inputLine.trim());
-                            break;
-                        }
-                        if (inputLine.contains("Number of objects :")) {
-                            int num = parseInteger(inputLine.substring(inputLine.indexOf(":") + 1).trim());
-                            //                            IJ.log(inputLine.substring(inputLine.indexOf(":")+1).trim());
-                            //                            IJ.log(""+num);
-                            if (num > 0) {
-                                inputLine = in.readLine();
-                                inputLine = in.readLine();
-                                inputLine = in.readLine();
-
-                                for (int i = 0; i < num; i++) {
-                                    inputLine = in.readLine();
-                                    if (inputLine == null) break;
-                                    String[] columns = inputLine.split("\\|");
-                                    if (columns.length > 2) {
-                                        objectList.add(columns[2].trim());
-                                        arcsecList.add(columns[1].trim());
-                                    }
-                                }
-                            }
-                            break;
-                        }
-                        if (inputLine.startsWith("Object")) {
-                            objectList.add(inputLine.substring(7, inputLine.indexOf("---")).trim());
-                            arcsecList.add("");
-                            //                            while ((inputLine = in.readLine()) != null)
-                            //                                {
-                            //                                IJ.log(inputLine);
-                            //                                }
-                            break;
-                        }
-
-                    }
-
-                    in.close();
-                } catch (IOException ioe) {
-                    IJ.showMessage("SIMBAD query error", "<html>" + "Could not open link to Simbad " + (useHarvard ? "at Harvard." : "in France.") + "<br>" +
-                            "Check internet connection or proxy settings or" + "<br>" +
-                            "try " + (useHarvard ? "France" : "Harvard") + " server (see Coordinate Converter Network menu)." + "</html>");
-
-                }
-                extraInfo = " (" + wcs.coordsys + ")";
-                repaint();
+                simbadSearchRadius = Prefs.get("Astronomy_Tool.simbadSearchRadius", simbadSearchRadius);
+                querySimbadObjectsAtCoords(coordsText, simbadSearchRadius, objectList, arcsecList);
             }
 
             GenericDialog gd = new GenericDialog("Select Annotation Text", getX() + getWidth() / 2 - 165, getY() + getHeight() / 2 - 77);
@@ -8119,79 +8051,7 @@ public class AstroStackWindow extends StackWindow implements LayoutManager, Acti
         if (goodWCS && !Double.isNaN(coords[0]) && !Double.isNaN(coords[1])) {
             coordsText = hms(coords[0] / 15.0, 3) + ((coords[1] > 0.0) ? "+" : "") + hms(coords[1], 2);
             if (useSimbadSearch) {
-                boolean useHarvard = Prefs.get("coords.useHarvard", false);
-                extraInfo = " (" + wcs.coordsys + ")  Accessing SIMBAD...";
-                repaint();
-                try {
-                    String objectCoords = URLEncoder.encode(coordsText, "UTF-8");
-                    URL simbad;
-                    if (useHarvard)
-                        simbad = new URL("https://simbad.cfa.harvard.edu/simbad/sim-coo?Coord=" + objectCoords + "&Radius=" + simbadSearchRadius + "&Radius.unit=arcsec&output.format=ASCII");
-                    else
-                        simbad = new URL("https://simbad.u-strasbg.fr/simbad/sim-coo?Coord=" + objectCoords + "&Radius=" + simbadSearchRadius + "&Radius.unit=arcsec&output.format=ASCII");
-
-                    URLConnection simbadCon;
-                    if (Prefs.get("coords.useProxy", false)) {
-                        SocketAddress socketaddr = new InetSocketAddress(Prefs.get("coords.proxyAddress", "proxyserver.mydomain.com"), (int) Prefs.get("coords.proxyPort", 8080));
-                        java.net.Proxy proxy = new java.net.Proxy(java.net.Proxy.Type.HTTP, socketaddr);
-                        simbadCon = simbad.openConnection(proxy);
-                    } else simbadCon = simbad.openConnection();
-                    simbadCon.setConnectTimeout(10000);
-                    simbadCon.setReadTimeout(10000);
-                    BufferedReader in = new BufferedReader(new InputStreamReader(simbadCon.getInputStream()));
-                    String inputLine;
-
-                    while ((inputLine = in.readLine()) != null) {
-                        //                        IJ.log(inputLine);
-                        if (inputLine.startsWith("!! No astronomical object found : ")) {
-                            break;
-                        }
-                        if (inputLine.startsWith("!!")) {
-                            IJ.showMessage("SIMBAD query error", inputLine.trim());
-                            break;
-                        }
-                        if (inputLine.contains("Number of objects :")) {
-                            int num = parseInteger(inputLine.substring(inputLine.indexOf(":") + 1).trim());
-                            //                            IJ.log(inputLine.substring(inputLine.indexOf(":")+1).trim());
-                            //                            IJ.log(""+num);
-                            if (num > 0) {
-                                inputLine = in.readLine();
-                                inputLine = in.readLine();
-                                inputLine = in.readLine();
-
-                                for (int i = 0; i < num; i++) {
-                                    inputLine = in.readLine();
-                                    if (inputLine == null) break;
-                                    String[] columns = inputLine.split("\\|");
-                                    if (columns.length > 2) {
-                                        objectList.add(columns[2].trim());
-                                        arcsecList.add(columns[1].trim());
-                                    }
-                                }
-                            }
-                            break;
-                        }
-                        if (inputLine.startsWith("Object")) {
-                            objectList.add(inputLine.substring(7, inputLine.indexOf("---")).trim());
-                            arcsecList.add("");
-                            //                            while ((inputLine = in.readLine()) != null)
-                            //                                {
-                            //                                IJ.log(inputLine);
-                            //                                }
-                            break;
-                        }
-
-                    }
-
-                    in.close();
-                } catch (IOException ioe) {
-                    IJ.showMessage("SIMBAD query error", "<html>" + "Could not open link to Simbad " + (useHarvard ? "at Harvard." : "in France.") + "<br>" +
-                            "Check internet connection or proxy settings or" + "<br>" +
-                            "try " + (useHarvard ? "France" : "Harvard") + " server (see Coordinate Converter Network menu)." + "</html>");
-
-                }
-                extraInfo = " (" + wcs.coordsys + ")";
-                repaint();
+                querySimbadObjectsAtCoords(coordsText, simbadSearchRadius, objectList, arcsecList);
             }
         }
 
@@ -8586,6 +8446,54 @@ public class AstroStackWindow extends StackWindow implements LayoutManager, Acti
         Prefs.set("Astronomy_Tool.writePhotometricDataTable", writePhotometricDataTable);
         Prefs.set("Astronomy_Tool.showMeasureMultiLines", showMeasureMultiLines);
         Prefs.set("Astronomy_Tool.showMeasureCrosshair", showMeasureCrosshair);
+    }
+
+    private void querySimbadObjectsAtCoords(String coordsText, double radiusArcsec, List<String> objectList, List<String> arcsecList) {
+        extraInfo = " (" + wcs.coordsys + ")  Accessing SIMBAD...";
+        repaint();
+        try {
+            astroj.catalog.TargetResolver.ConeSearchResult result =
+                    astroj.catalog.TargetResolver.queryConeAscii(coordsText, radiusArcsec);
+            if (!result.success()) {
+                IJ.showMessage("SIMBAD query error", "<html>Could not open link to any SIMBAD mirror.<br>" +
+                        "Check internet connection or proxy settings (see Coordinate Converter Network menu).</html>");
+                return;
+            }
+            String[] lines = result.body().split("\\R");
+            for (int idx = 0; idx < lines.length; idx++) {
+                String inputLine = lines[idx];
+                if (inputLine.startsWith("!! No astronomical object found : ")) {
+                    break;
+                }
+                if (inputLine.startsWith("!!")) {
+                    IJ.showMessage("SIMBAD query error", inputLine.trim());
+                    break;
+                }
+                if (inputLine.contains("Number of objects :")) {
+                    int num = parseInteger(inputLine.substring(inputLine.indexOf(":") + 1).trim());
+                    if (num > 0) {
+                        idx += 3;
+                        for (int i = 0; i < num && (idx + 1) < lines.length; i++) {
+                            idx++;
+                            String[] columns = lines[idx].split("\\|");
+                            if (columns.length > 2) {
+                                objectList.add(columns[2].trim());
+                                arcsecList.add(columns[1].trim());
+                            }
+                        }
+                    }
+                    break;
+                }
+                if (inputLine.startsWith("Object") && inputLine.contains("---")) {
+                    objectList.add(inputLine.substring(7, inputLine.indexOf("---")).trim());
+                    arcsecList.add("");
+                    break;
+                }
+            }
+        } finally {
+            extraInfo = " (" + wcs.coordsys + ")";
+            repaint();
+        }
     }
 
 }   // AstroStackWindow class

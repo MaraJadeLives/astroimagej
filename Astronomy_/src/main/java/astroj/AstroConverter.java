@@ -124,6 +124,8 @@ import javax.swing.event.ChangeListener;
 import javax.swing.event.PopupMenuEvent;
 import javax.swing.event.PopupMenuListener;
 
+import astroj.catalog.CatalogHttpClient;
+import astroj.catalog.TargetResolver;
 import astroj.json.simple.JSONAware;
 import astroj.json.simple.JSONObject;
 import astroj.util.SkyMapOptions;
@@ -3231,7 +3233,7 @@ public class AstroConverter extends LeapSeconds implements ItemListener, ActionL
         Thread t = new Thread() {
             public void run() {
                 objectIDTextField.setBackground(leapYellow);
-                objectIDTextField.setText("accessing SIMBAD...");
+                objectIDTextField.setText("resolving target...");
                 objectIDTextField.repaint();
             }
         };
@@ -3239,63 +3241,34 @@ public class AstroConverter extends LeapSeconds implements ItemListener, ActionL
         Thread.yield();
         SIMBADAccessFailed = false;
         newSimbadData = false;
-        try {
-            String objectID = URLEncoder.encode(objectText, StandardCharsets.UTF_8);
-            URL simbad;
-            if (useHarvard)
-                simbad = new URL("https://simbad.cfa.harvard.edu/simbad/sim-id?Ident=" + objectID + "&output.format=ASCII");
-            else
-                simbad = new URL("https://simbad.u-strasbg.fr/simbad/sim-id?Ident=" + objectID + "&output.format=ASCII");
-            URLConnection simbadCon;
-            if (useProxy) simbadCon = simbad.openConnection(proxy);
-            else simbadCon = simbad.openConnection();
-            simbadCon.setConnectTimeout(10000);
-            simbadCon.setReadTimeout(10000);
-            BufferedReader in = new BufferedReader(new InputStreamReader(simbadCon.getInputStream()));
-            String inputLine;
 
-            while ((inputLine = in.readLine()) != null) {
-                inputLine = inputLine.replaceAll("null", "");
-                //IJ.log(inputLine);
-                if (inputLine.startsWith("!!")) {
-                    showMessage("SIMBAD query error", inputLine.trim().replace("java.lang.Exception:", ""));
-                    break;
-                }
-                if (inputLine.contains("Number of objects :")) {
-                    showMessage("SIMBAD query error", "More than one object queried. Avoid ';' in object syntax");
-                    break;
-                }
-                if (inputLine.contains("Coordinates(ICRS,ep=J2000,eq=2000):")) {
-                    //IJ.log(inputLine.replaceAll("(.*)Coordinates\\(ICRS,ep=J2000,eq=2000\\):", "").trim().replaceAll("(\\(.*)", "").trim());
-                    raJ2000TextField.setText(inputLine.replaceAll("(.*)Coordinates\\(ICRS,ep=J2000,eq=2000\\):", "").trim().replaceAll("(\\(.*)", "").trim());
-                    pmRA = 0.0;
-                    pmDec = 0.0;
-                    newSimbadData = true;
-                }
-                if (inputLine.startsWith("Proper motions:")) {
-                    String[] pieces = inputLine.replace("Proper motions:", "").trim().split(" ");
-                    if (pieces.length > 0) {
-                        newnum = Tools.parseDouble(pieces[0]);
-                        pmRA = Double.isNaN(newnum) ? pmRA : newnum;
-                    }
-                    if (pieces.length > 1) {
-                        newnum = Tools.parseDouble(pieces[1]);
-                        pmDec = Double.isNaN(newnum) ? pmDec : newnum;
-                    }
-                }
-
-            }
-            if (newSimbadData) {
-                pmRATextField.setText(uptoFourPlaces.format(pmRA));
-                pmDecTextField.setText(uptoFourPlaces.format(pmDec));
-            }
-            in.close();
-        } catch (IOException ioe) {
-            showMessage("SIMBAD query error", "<html>" + "Could not open link to Simbad " + (useHarvard ? "at Harvard." : "in France.") + "<br>" +
-                    "Check internet connection or proxy settings or" + "<br>" +
-                    "try " + (useHarvard ? "France" : "Harvard") + " server (see Network menu)." + "</html>");
+        TargetResolver.TargetResolutionResult result = TargetResolver.resolve(
+                objectText,
+                useHarvard,
+                CatalogHttpClient.defaultFetcher(),
+                CatalogHttpClient.DEFAULT_CONNECT_TIMEOUT,
+                CatalogHttpClient.DEFAULT_READ_TIMEOUT
+        );
+        if (result.isResolved()) {
+            TargetResolver.TargetInfo info = result.target();
+            raJ2000TextField.setText(info.raSexagesimal() + " " + info.decSexagesimal());
+            pmRA = info.hasProperMotion() ? info.pmRaMasYr() : 0.0;
+            pmDec = info.hasProperMotion() ? info.pmDecMasYr() : 0.0;
+            pmRATextField.setText(uptoFourPlaces.format(pmRA));
+            pmDecTextField.setText(uptoFourPlaces.format(pmDec));
+            newSimbadData = true;
+            IJ.log("Resolved '" + objectText + "' -> " + info.resolvedName()
+                    + " (" + info.raSexagesimal() + " " + info.decSexagesimal() + ")"
+                    + " via " + info.sourceService() + " (" + CatalogHttpClient.hostOf(info.sourceMirror()) + ")"
+                    + (info.usedHostFallback() ? " [host star fallback]" : ""));
+        } else if (result.status() == TargetResolver.Status.NETWORK_ERROR) {
+            showMessage("SIMBAD query error", "<html>Could not resolve target via any SIMBAD, Sesame, or Exoplanet Archive mirror.<br>" +
+                    "Check internet connection or proxy settings (see Network menu).</html>");
             SIMBADAccessFailed = true;
+        } else {
+            showMessage("SIMBAD query error", result.message());
         }
+
         Thread t2 = new Thread() {
             public void run() {
                 objectIDTextField.setText(objectText);
@@ -3339,30 +3312,23 @@ public class AstroConverter extends LeapSeconds implements ItemListener, ActionL
 
     void showInSIMBAD() {
         try {
-            String queryType = "sim-fbasic";
-            String object = "";
             objectText = objectIDTextField.getText().trim();
             String raText = raJ2000TextField.getText().trim();
             String decText = decJ2000TextField.getText().trim();
-            if (!ssObject && !objectText.equals("")) {
-                queryType = "sim-id?Ident=";
-                object = URLEncoder.encode(objectText, StandardCharsets.UTF_8);
-            } else if (!raText.equals("") && !decText.equals("")) {
-                queryType = "sim-coo?Coord=";
-                object = URLEncoder.encode(decToSex(radecJ2000[0], 3, 24, false) + decToSex(radecJ2000[1], 2, 90, true), StandardCharsets.UTF_8);
-                object += "&Radius=" + URLEncoder.encode(String.valueOf(SimbadOptions.RADIUS.get()), StandardCharsets.UTF_8) + "&Radius.unit=arcmin";
-            }
             URI simbad;
-            if (useHarvard)
-                simbad = new URI("https://simbad.cfa.harvard.edu/simbad/" + queryType + object);
-            else
-                simbad = new URI("https://simbad.u-strasbg.fr/simbad/" + queryType + object);
+            if (!ssObject && !objectText.equals("")) {
+                simbad = TargetResolver.buildSimbadIdUri(objectText, useHarvard);
+            } else if (!raText.equals("") && !decText.equals("")) {
+                simbad = TargetResolver.buildSimbadConeUri(radecJ2000[0] * 15.0, radecJ2000[1], SimbadOptions.RADIUS.get(), "arcmin", useHarvard);
+            } else {
+                simbad = new URI(CatalogHttpClient.getSimbadMirrors(useHarvard).getFirst() + "sim-fbasic");
+            }
 
             BrowserOpener.openURL(simbad.toString());
         } catch (Exception e) {
-            showMessage("SIMBAD access error", "<html>" + "Could not open link to Simbad " + (useHarvard ? "at Harvard." : "in France.") + "<br>" +
+            showMessage("SIMBAD access error", "<html>" + "Could not open link to Simbad " + (useHarvard ? "at Harvard." : "at CDS.") + "<br>" +
                     "Check internet connection or" + "<br>" +
-                    "try " + (useHarvard ? "France" : "Harvard") + " server (see Preferences menu)." + "</html>");
+                    "try " + (useHarvard ? "CDS" : "Harvard") + " server (see Preferences menu)." + "</html>");
         }
     }
 
